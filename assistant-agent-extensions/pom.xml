@@ -64,6 +64,13 @@
             <artifactId>spring-ai-alibaba-agent-framework</artifactId>
         </dependency>
 
+        <!-- Qdrant 向量数据库客户端 -->
+        <dependency>
+            <groupId>io.qdrant</groupId>
+            <artifactId>client</artifactId>
+            <version>1.16.2</version>
+        </dependency>
+
         <!-- Evaluation Module - 评估框架 -->
         <dependency>
             <groupId>com.alibaba.agent.assistant</groupId>

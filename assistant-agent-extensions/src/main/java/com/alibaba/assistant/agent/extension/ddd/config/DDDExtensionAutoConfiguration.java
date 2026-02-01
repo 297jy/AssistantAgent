@@ -21,15 +21,15 @@ import com.alibaba.assistant.agent.extension.ddd.analyzer.DomainSemanticAnalyzer
 import com.alibaba.assistant.agent.extension.ddd.hook.DDDPhaseControlHook;
 import com.alibaba.assistant.agent.extension.ddd.scanner.DefaultProjectDomainScanner;
 import com.alibaba.assistant.agent.extension.ddd.scanner.ProjectDomainScanner;
+import com.alibaba.assistant.agent.extension.ddd.service.DomainIndexingService;
 import com.alibaba.assistant.agent.extension.ddd.store.DomainKnowledgeStore;
 import com.alibaba.assistant.agent.extension.ddd.store.InMemoryDomainKnowledgeStore;
-import com.alibaba.assistant.agent.extension.ddd.store.VectorStoreDomainKnowledgeStore;
+import com.alibaba.assistant.agent.extension.ddd.store.QdrantDomainKnowledgeStore;
 import com.alibaba.assistant.agent.extension.ddd.tools.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.embedding.EmbeddingModel;
-import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -37,6 +37,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -123,15 +124,53 @@ public class DDDExtensionAutoConfiguration {
     }
 
     /**
-     * 领域知识存储 - 基于向量数据库
+     * 领域知识存储 - 基于Qdrant向量数据库（使用原生Qdrant客户端）
+     * 当配置 vector-store.type=qdrant 且存在EmbeddingModel时启用
      */
     @Bean
-    @ConditionalOnBean(VectorStore.class)
+    @Primary
+    @ConditionalOnBean(EmbeddingModel.class)
     @ConditionalOnProperty(prefix = "spring.ai.alibaba.codeact.extension.ddd.vector-store", 
-                          name = "type", havingValue = "vectorstore")
-    public DomainKnowledgeStore vectorStoreDomainKnowledgeStore(VectorStore vectorStore) {
-        logger.info("DDDExtensionAutoConfiguration#vectorStoreDomainKnowledgeStore 创建向量数据库领域知识存储");
-        return new VectorStoreDomainKnowledgeStore(vectorStore);
+                          name = "type", havingValue = "qdrant")
+    public QdrantDomainKnowledgeStore qdrantDomainKnowledgeStore(
+            EmbeddingModel embeddingModel,
+            DDDExtensionProperties properties) {
+        logger.info("DDDExtensionAutoConfiguration#qdrantDomainKnowledgeStore 创建Qdrant领域知识存储（原生客户端）");
+        
+        DDDExtensionProperties.VectorStoreConfig config = properties.getVectorStore();
+        String host = config.getQdrantHost();
+        int port = config.getQdrantPort();
+        String collectionName = config.getQdrantCollectionName();
+        String apiKey = config.getQdrantApiKey();
+        int vectorDimension = config.getVectorDimension();
+        double similarityThreshold = config.getSimilarityThreshold();
+        
+        if (apiKey != null && !apiKey.isBlank()) {
+            return new QdrantDomainKnowledgeStore(host, port, apiKey, collectionName, 
+                    embeddingModel, vectorDimension, similarityThreshold);
+        } else {
+            return new QdrantDomainKnowledgeStore(host, port, collectionName, 
+                    embeddingModel, vectorDimension, similarityThreshold);
+        }
+    }
+
+    // ============ 领域索引服务 ============
+
+    /**
+     * 领域索引服务 - 应用启动时自动扫描并索引项目代码
+     * 当配置 llm-scanner.auto-index-on-startup=true 时启用
+     */
+    @Bean
+    @ConditionalOnBean({ProjectDomainScanner.class, ChatModel.class, QdrantDomainKnowledgeStore.class})
+    @ConditionalOnProperty(prefix = "spring.ai.alibaba.codeact.extension.ddd.llm-scanner",
+                          name = "auto-index-on-startup", havingValue = "true")
+    public DomainIndexingService domainIndexingService(
+            ProjectDomainScanner scanner,
+            ChatModel chatModel,
+            QdrantDomainKnowledgeStore knowledgeStore,
+            DDDExtensionProperties properties) {
+        logger.info("DDDExtensionAutoConfiguration#domainIndexingService 创建领域索引服务（启动时自动索引）");
+        return new DomainIndexingService(scanner, chatModel, knowledgeStore, properties);
     }
 
     // ============ 阶段一工具 ============
@@ -192,6 +231,20 @@ public class DDDExtensionAutoConfiguration {
     public CodebaseScannerTool codebaseScannerTool() {
         logger.info("DDDExtensionAutoConfiguration#codebaseScannerTool 创建代码库扫描器");
         return new CodebaseScannerTool();
+    }
+
+    /**
+     * 领域知识检索工具（用于阶段一领域建模）
+     * 专注于从Qdrant向量数据库检索预索引的领域分析结果。
+     * 项目代码扫描和索引由 DomainIndexingService 在应用启动时自动完成。
+     */
+    @Bean
+    @ConditionalOnBean(DomainKnowledgeStore.class)
+    @ConditionalOnProperty(prefix = "spring.ai.alibaba.codeact.extension.ddd.llm-scanner", 
+                          name = "enabled", havingValue = "true", matchIfMissing = true)
+    public LLMCodebaseScannerTool llmCodebaseScannerTool(DomainKnowledgeStore knowledgeStore) {
+        logger.info("DDDExtensionAutoConfiguration#llmCodebaseScannerTool 创建领域知识检索器");
+        return new LLMCodebaseScannerTool(knowledgeStore);
     }
 
     /**
@@ -263,7 +316,8 @@ public class DDDExtensionAutoConfiguration {
             @Autowired(required = false) ProjectDomainScanTool projectDomainScanTool,
             @Autowired(required = false) DomainKnowledgeSearchTool domainKnowledgeSearchTool,
             @Autowired(required = false) EnhancedRequirementAnalyzerTool enhancedRequirementAnalyzerTool,
-            @Autowired(required = false) IncrementalCodeGeneratorTool incrementalCodeGeneratorTool) {
+            @Autowired(required = false) IncrementalCodeGeneratorTool incrementalCodeGeneratorTool,
+            @Autowired(required = false) LLMCodebaseScannerTool llmCodebaseScannerTool) {
         
         logger.info("DDDExtensionAutoConfiguration#dddCodeactTools 注册所有DDD工具");
         
@@ -294,6 +348,10 @@ public class DDDExtensionAutoConfiguration {
         if (incrementalCodeGeneratorTool != null) {
             tools.add(incrementalCodeGeneratorTool);
             logger.info("DDDExtensionAutoConfiguration#dddCodeactTools 注册增量代码生成工具");
+        }
+        if (llmCodebaseScannerTool != null) {
+            tools.add(llmCodebaseScannerTool);
+            logger.info("DDDExtensionAutoConfiguration#dddCodeactTools 注册LLM增强代码库扫描工具");
         }
         
         logger.info("DDDExtensionAutoConfiguration#dddCodeactTools 共注册 {} 个DDD工具", tools.size());

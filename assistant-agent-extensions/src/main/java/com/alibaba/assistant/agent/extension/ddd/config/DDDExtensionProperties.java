@@ -76,6 +76,11 @@ public class DDDExtensionProperties {
      */
     private VectorStoreConfig vectorStore = new VectorStoreConfig();
 
+    /**
+     * LLM代码扫描器配置
+     */
+    private LLMScannerConfig llmScanner = new LLMScannerConfig();
+
     // ============ Inner Classes ============
 
     /**
@@ -391,7 +396,7 @@ public class DDDExtensionProperties {
         private boolean enabled = true;
 
         /**
-         * 存储类型: memory, analyticdb, milvus, pinecone
+         * 存储类型: memory, vectorstore, qdrant
          */
         private String type = "memory";
 
@@ -409,6 +414,31 @@ public class DDDExtensionProperties {
          * 相似度阈值
          */
         private double similarityThreshold = 0.7;
+
+        /**
+         * Qdrant服务地址
+         */
+        private String qdrantHost = "localhost";
+
+        /**
+         * Qdrant GRPC端口
+         */
+        private int qdrantPort = 6334;
+
+        /**
+         * Qdrant集合名称（用于LLM分析结果存储）
+         */
+        private String qdrantCollectionName = "ddd_domain_analysis";
+
+        /**
+         * Qdrant API Key（可选）
+         */
+        private String qdrantApiKey;
+
+        /**
+         * 向量维度（根据embedding模型设置）
+         */
+        private int vectorDimension = 1536;
 
         public boolean isEnabled() {
             return enabled;
@@ -448,6 +478,220 @@ public class DDDExtensionProperties {
 
         public void setSimilarityThreshold(double similarityThreshold) {
             this.similarityThreshold = similarityThreshold;
+        }
+
+        public String getQdrantHost() {
+            return qdrantHost;
+        }
+
+        public void setQdrantHost(String qdrantHost) {
+            this.qdrantHost = qdrantHost;
+        }
+
+        public int getQdrantPort() {
+            return qdrantPort;
+        }
+
+        public void setQdrantPort(int qdrantPort) {
+            this.qdrantPort = qdrantPort;
+        }
+
+        public String getQdrantCollectionName() {
+            return qdrantCollectionName;
+        }
+
+        public void setQdrantCollectionName(String qdrantCollectionName) {
+            this.qdrantCollectionName = qdrantCollectionName;
+        }
+
+        public String getQdrantApiKey() {
+            return qdrantApiKey;
+        }
+
+        public void setQdrantApiKey(String qdrantApiKey) {
+            this.qdrantApiKey = qdrantApiKey;
+        }
+
+        public int getVectorDimension() {
+            return vectorDimension;
+        }
+
+        public void setVectorDimension(int vectorDimension) {
+            this.vectorDimension = vectorDimension;
+        }
+    }
+
+    /**
+     * LLM代码扫描器配置（用于阶段一领域建模）
+     */
+    public static class LLMScannerConfig {
+        /**
+         * 是否启用LLM代码扫描器
+         */
+        private boolean enabled = true;
+
+        /**
+         * 默认分析深度: quick, standard, deep
+         */
+        private String defaultAnalysisDepth = "standard";
+
+        /**
+         * 并发分析线程数
+         */
+        private int concurrentThreads = 3;
+
+        /**
+         * 单个类代码最大长度（超过会截断）
+         */
+        private int maxCodeLength = 8000;
+
+        /**
+         * 是否启用分析结果缓存
+         */
+        private boolean cacheEnabled = true;
+
+        /**
+         * LLM调用超时时间（秒）
+         */
+        private int llmTimeoutSeconds = 120;
+
+        /**
+         * 是否在启动时自动索引项目代码
+         */
+        private boolean autoIndexOnStartup = false;
+
+        /**
+         * 自动索引的项目路径
+         */
+        private String indexProjectPath;
+
+        /**
+         * 自动索引的项目ID
+         */
+        private String indexProjectId;
+
+        /**
+         * 需要包含的包路径模式（逗号分隔）
+         */
+        private String includePackages;
+
+        /**
+         * 需要排除的包路径模式（逗号分隔）
+         */
+        private String excludePackages;
+
+        /**
+         * 是否启用增量索引（只分析变更的文件）
+         */
+        private boolean incrementalIndex = true;
+
+        /**
+         * 索引时的默认topK返回数量
+         */
+        private int defaultTopK = 20;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getDefaultAnalysisDepth() {
+            return defaultAnalysisDepth;
+        }
+
+        public void setDefaultAnalysisDepth(String defaultAnalysisDepth) {
+            this.defaultAnalysisDepth = defaultAnalysisDepth;
+        }
+
+        public int getConcurrentThreads() {
+            return concurrentThreads;
+        }
+
+        public void setConcurrentThreads(int concurrentThreads) {
+            this.concurrentThreads = concurrentThreads;
+        }
+
+        public int getMaxCodeLength() {
+            return maxCodeLength;
+        }
+
+        public void setMaxCodeLength(int maxCodeLength) {
+            this.maxCodeLength = maxCodeLength;
+        }
+
+        public boolean isCacheEnabled() {
+            return cacheEnabled;
+        }
+
+        public void setCacheEnabled(boolean cacheEnabled) {
+            this.cacheEnabled = cacheEnabled;
+        }
+
+        public int getLlmTimeoutSeconds() {
+            return llmTimeoutSeconds;
+        }
+
+        public void setLlmTimeoutSeconds(int llmTimeoutSeconds) {
+            this.llmTimeoutSeconds = llmTimeoutSeconds;
+        }
+
+        public boolean isAutoIndexOnStartup() {
+            return autoIndexOnStartup;
+        }
+
+        public void setAutoIndexOnStartup(boolean autoIndexOnStartup) {
+            this.autoIndexOnStartup = autoIndexOnStartup;
+        }
+
+        public String getIndexProjectPath() {
+            return indexProjectPath;
+        }
+
+        public void setIndexProjectPath(String indexProjectPath) {
+            this.indexProjectPath = indexProjectPath;
+        }
+
+        public String getIndexProjectId() {
+            return indexProjectId;
+        }
+
+        public void setIndexProjectId(String indexProjectId) {
+            this.indexProjectId = indexProjectId;
+        }
+
+        public String getIncludePackages() {
+            return includePackages;
+        }
+
+        public void setIncludePackages(String includePackages) {
+            this.includePackages = includePackages;
+        }
+
+        public String getExcludePackages() {
+            return excludePackages;
+        }
+
+        public void setExcludePackages(String excludePackages) {
+            this.excludePackages = excludePackages;
+        }
+
+        public boolean isIncrementalIndex() {
+            return incrementalIndex;
+        }
+
+        public void setIncrementalIndex(boolean incrementalIndex) {
+            this.incrementalIndex = incrementalIndex;
+        }
+
+        public int getDefaultTopK() {
+            return defaultTopK;
+        }
+
+        public void setDefaultTopK(int defaultTopK) {
+            this.defaultTopK = defaultTopK;
         }
     }
 
@@ -531,5 +775,13 @@ public class DDDExtensionProperties {
 
     public void setVectorStore(VectorStoreConfig vectorStore) {
         this.vectorStore = vectorStore;
+    }
+
+    public LLMScannerConfig getLlmScanner() {
+        return llmScanner;
+    }
+
+    public void setLlmScanner(LLMScannerConfig llmScanner) {
+        this.llmScanner = llmScanner;
     }
 }
