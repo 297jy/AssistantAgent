@@ -586,6 +586,16 @@ public class DDDExtensionProperties {
         private boolean incrementalIndex = true;
 
         /**
+         * 是否启用文件监听（自动监听项目目录变更并重新分析）
+         */
+        private boolean autoWatch = false;
+
+        /**
+         * 文件变更检测间隔（秒）- 批量处理变更文件的时间间隔
+         */
+        private int watchIntervalSeconds = 30;
+
+        /**
          * 索引时的默认topK返回数量
          */
         private int defaultTopK = 20;
@@ -684,6 +694,22 @@ public class DDDExtensionProperties {
 
         public void setIncrementalIndex(boolean incrementalIndex) {
             this.incrementalIndex = incrementalIndex;
+        }
+
+        public boolean isAutoWatch() {
+            return autoWatch;
+        }
+
+        public void setAutoWatch(boolean autoWatch) {
+            this.autoWatch = autoWatch;
+        }
+
+        public int getWatchIntervalSeconds() {
+            return watchIntervalSeconds;
+        }
+
+        public void setWatchIntervalSeconds(int watchIntervalSeconds) {
+            this.watchIntervalSeconds = watchIntervalSeconds;
         }
 
         public int getDefaultTopK() {

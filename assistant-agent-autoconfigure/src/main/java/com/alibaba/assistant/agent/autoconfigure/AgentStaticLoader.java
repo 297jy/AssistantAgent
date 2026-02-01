@@ -18,10 +18,10 @@ package com.alibaba.assistant.agent.autoconfigure;
 import com.alibaba.cloud.ai.agent.studio.loader.AgentLoader;
 import com.alibaba.cloud.ai.graph.GraphRepresentation;
 import com.alibaba.cloud.ai.graph.agent.BaseAgent;
-import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import jakarta.annotation.Nonnull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -44,11 +44,12 @@ public class AgentStaticLoader implements AgentLoader {
 	private final Map<String, BaseAgent> agents = new ConcurrentHashMap<>();
 
 	/**
-	 * 构造函数，接收 ReactAgent 并注册到加载器中
+	 * 构造函数，接收 DDDCodeactAgent 并注册到加载器中
+	 * 使用 @Qualifier 明确指定使用 dddCodeactAgent，避免多个 ReactAgent 冲突
 	 *
-	 * @param agent ReactAgent 实例
+	 * @param agent DDDCodeactAgent 实例
 	 */
-	public AgentStaticLoader(ReactAgent agent) {
+	public AgentStaticLoader(@Qualifier("dddCodeactAgent") CodeactAgent agent) {
 		logger.info("AgentStaticLoader#<init> 初始化 Agent 加载器");
 
 		// 编译并打印 agent 的图结构
@@ -61,10 +62,10 @@ public class AgentStaticLoader implements AgentLoader {
 		System.out.println(representation.content());
 		System.out.println("=============================\n");
 
-		// 注册 agent，使用 "grayscale_agent" 作为标识符
-		this.agents.put("grayscale_agent", agent);
+		// 注册 agent，使用 "ddd_agent" 作为标识符
+		this.agents.put("ddd_agent", agent);
 
-		logger.info("AgentStaticLoader#<init> 已注册 agent: grayscale_agent");
+		logger.info("AgentStaticLoader#<init> 已注册 agent: ddd_agent");
 	}
 
 	@Override
@@ -83,8 +84,8 @@ public class AgentStaticLoader implements AgentLoader {
 			throw new IllegalArgumentException("Agent name cannot be null or empty");
 		}
 		logger.info("AgentStaticLoader#loadAgent 成功加载 agent: {}", name);
-        // 随便选一个
-		return agents.get("grayscale_agent");
+		// 返回 DDDAgent
+		return agents.get("ddd_agent");
 	}
 }
 

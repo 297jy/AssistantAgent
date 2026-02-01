@@ -78,6 +78,7 @@ public class QdrantDomainKnowledgeStore implements DomainKnowledgeStore {
     private static final String METADATA_DOMAIN = "domain";
     private static final String METADATA_BOUNDED_CONTEXT = "boundedContext";
     private static final String METADATA_SOURCE_HASH = "sourceCodeHash";
+    private static final String METADATA_FILE_PATH = "filePath";
     private static final String METADATA_SEMANTICS_JSON = "semanticsJson";
     private static final String METADATA_ANALYSIS_SOURCE = "analysisSource";
     private static final String METADATA_EMBEDDING_TEXT = "embeddingText";
@@ -591,6 +592,54 @@ public class QdrantDomainKnowledgeStore implements DomainKnowledgeStore {
     }
 
     @Override
+    public void deleteByFilePath(String projectId, String filePath) {
+        if (projectId == null || filePath == null) {
+            return;
+        }
+
+        try {
+            // 使用过滤器删除指定文件路径的组件
+            Filter filter = Filter.newBuilder()
+                    .addMust(matchKeyword(METADATA_PROJECT_ID, projectId))
+                    .addMust(matchKeyword(METADATA_FILE_PATH, filePath))
+                    .build();
+
+            // 先查询出要删除的组件（用于更新本地索引）
+            Points.ScrollPoints scrollRequest = Points.ScrollPoints.newBuilder()
+                    .setCollectionName(collectionName)
+                    .setFilter(filter)
+                    .setLimit(10)
+                    .setWithPayload(Points.WithPayloadSelector.newBuilder().setEnable(true).build())
+                    .build();
+            List<Points.RetrievedPoint> results = qdrantClient.scrollAsync(scrollRequest).get().getResultList();
+
+            // 删除向量数据库中的点
+            qdrantClient.deleteAsync(collectionName, filter).get();
+
+            // 更新本地索引
+            for (Points.RetrievedPoint point : results) {
+                try {
+                    String className = point.getPayloadMap().get(METADATA_CLASS_NAME).getStringValue();
+                    String fqn = point.getPayloadMap().get(METADATA_FQN).getStringValue();
+                    
+                    classNameIndex.remove(projectId + ":" + className);
+                    fqnIndex.remove(projectId + ":" + fqn);
+                    sourceHashIndex.remove(projectId + ":" + className);
+                } catch (Exception e) {
+                    logger.warn("QdrantDomainKnowledgeStore#deleteByFilePath 更新本地索引失败", e);
+                }
+            }
+
+            logger.info("QdrantDomainKnowledgeStore#deleteByFilePath 删除文件 {} 的组件语义，数量={}", 
+                    filePath, results.size());
+
+        } catch (Exception e) {
+            logger.error("QdrantDomainKnowledgeStore#deleteByFilePath 删除文件组件语义失败: {} / {}", 
+                    projectId, filePath, e);
+        }
+    }
+
+    @Override
     public boolean needsUpdate(String className, String projectId, String sourceCodeHash) {
         String existingHash = sourceHashIndex.get(projectId + ":" + className);
         if (existingHash == null) {
@@ -666,6 +715,7 @@ public class QdrantDomainKnowledgeStore implements DomainKnowledgeStore {
         payload.put(METADATA_DOMAIN, value(semantics.getDomainContext() != null ? semantics.getDomainContext() : ""));
         payload.put(METADATA_BOUNDED_CONTEXT, value(semantics.getDomainContext() != null ? semantics.getDomainContext() : ""));
         payload.put(METADATA_SOURCE_HASH, value(semantics.getSourceCodeHash() != null ? semantics.getSourceCodeHash() : ""));
+        payload.put(METADATA_FILE_PATH, value(semantics.getFilePath() != null ? semantics.getFilePath() : ""));
         payload.put(METADATA_ANALYSIS_SOURCE, value(semantics.getAnalyzedBy() != null ? semantics.getAnalyzedBy() : ""));
         payload.put(METADATA_SEMANTICS_JSON, value(objectMapper.writeValueAsString(semantics)));
         payload.put(METADATA_EMBEDDING_TEXT, value(semantics.getEmbeddingText() != null ? semantics.getEmbeddingText() : ""));

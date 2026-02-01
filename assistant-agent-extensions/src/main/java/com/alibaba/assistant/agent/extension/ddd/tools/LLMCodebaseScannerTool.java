@@ -16,9 +16,12 @@
 package com.alibaba.assistant.agent.extension.ddd.tools;
 
 import com.alibaba.assistant.agent.extension.ddd.analyzer.model.DomainComponentSemantics;
+import com.alibaba.assistant.agent.extension.ddd.config.DDDExtensionProperties;
 import com.alibaba.assistant.agent.extension.ddd.scanner.model.DomainComponentType;
 import com.alibaba.assistant.agent.extension.ddd.store.DomainKnowledgeStore;
 import com.alibaba.assistant.agent.extension.ddd.store.model.DomainComponentMatch;
+import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.cloud.ai.graph.agent.tools.ToolContextConstants;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.model.ToolContext;
@@ -53,7 +56,6 @@ public class LLMCodebaseScannerTool extends AbstractDDDCodeactTool {
             领域知识检索器 - 用于阶段一领域建模，从向量数据库检索预索引的领域分析结果。
             
             输入：
-            - project_id: 项目标识（必填）
             - query: 领域查询描述（可选，用于语义检索，如"订单处理"、"支付流程"）
             - focus_areas: 重点分析领域（可选，如 ["订单", "支付"]）
             - component_types: 组件类型过滤（可选，如 ["AGGREGATE_ROOT", "ENTITY"]）
@@ -67,8 +69,10 @@ public class LLMCodebaseScannerTool extends AbstractDDDCodeactTool {
             - business_rules: 业务规则
             - relationships: 与其他类的关系
             
-            注意：项目代码扫描和索引在应用启动时自动完成，本工具仅用于检索。
-            如检索不到结果，请检查项目是否已配置自动索引。
+            注意：
+            - 项目标识自动从用户上下文中获取，无需手动指定
+            - 项目代码扫描和索引在应用启动时自动完成，本工具仅用于检索
+            - 如检索不到结果，请检查项目是否已配置自动索引
             
             使用场景：DDD阶段一领域建模，分析现有代码识别领域模型。
             """;
@@ -77,10 +81,6 @@ public class LLMCodebaseScannerTool extends AbstractDDDCodeactTool {
             {
                 "type": "object",
                 "properties": {
-                    "project_id": {
-                        "type": "string",
-                        "description": "项目标识符（必填，用于在向量数据库中定位项目）"
-                    },
                     "query": {
                         "type": "string",
                         "description": "领域查询描述，用于语义检索（如'订单处理流程'、'用户认证'等）"
@@ -100,7 +100,7 @@ public class LLMCodebaseScannerTool extends AbstractDDDCodeactTool {
                         "description": "返回结果数量，默认20"
                     }
                 },
-                "required": ["project_id"]
+                "required": []
             }
             """;
 
@@ -110,6 +110,8 @@ public class LLMCodebaseScannerTool extends AbstractDDDCodeactTool {
     private static final int DEFAULT_TOP_K = 20;
 
     private final DomainKnowledgeStore knowledgeStore;
+    
+    private final DDDExtensionProperties dddProperties;
 
     /**
      * 构造函数
@@ -117,13 +119,28 @@ public class LLMCodebaseScannerTool extends AbstractDDDCodeactTool {
      * @param knowledgeStore 领域知识存储（向量数据库）
      */
     public LLMCodebaseScannerTool(DomainKnowledgeStore knowledgeStore) {
+        this(knowledgeStore, null);
+    }
+
+    /**
+     * 构造函数（支持配置注入）
+     *
+     * @param knowledgeStore 领域知识存储（向量数据库）
+     * @param dddProperties DDD扩展配置（可选）
+     */
+    public LLMCodebaseScannerTool(DomainKnowledgeStore knowledgeStore, DDDExtensionProperties dddProperties) {
         super(TOOL_NAME, DESCRIPTION, INPUT_SCHEMA);
         this.knowledgeStore = knowledgeStore;
+        this.dddProperties = dddProperties;
         
         if (knowledgeStore == null) {
             logger.warn("LLMCodebaseScannerTool#<init> 向量数据库未配置，检索功能将不可用");
         } else {
             logger.info("LLMCodebaseScannerTool#<init> 初始化领域知识检索器，向量库已配置");
+        }
+        
+        if (dddProperties != null) {
+            logger.info("LLMCodebaseScannerTool#<init> DDD配置已注入");
         }
     }
 
@@ -134,11 +151,15 @@ public class LLMCodebaseScannerTool extends AbstractDDDCodeactTool {
 
     @Override
     protected String doExecute(Map<String, Object> params, ToolContext toolContext) {
-        String projectId = (String) params.get("project_id");
+        // 从ToolContext中获取项目标识（由系统自动注入，而非大模型指定）
+        String projectId = extractProjectId(toolContext);
 
         if (projectId == null || projectId.isBlank()) {
-            return buildErrorResponse("project_id不能为空");
+            return buildErrorResponse("无法确定项目标识。" +
+                    "请确保ToolContext中包含project_id，或在配置中指定默认项目路径。");
         }
+
+        logger.info("LLMCodebaseScannerTool#doExecute 使用项目标识={}", projectId);
 
         // 检查向量数据库是否可用
         if (knowledgeStore == null) {
@@ -165,6 +186,110 @@ public class LLMCodebaseScannerTool extends AbstractDDDCodeactTool {
                 "2) 已配置 llm-scanner.index-project-path 指向项目路径；" +
                 "3) 应用启动时已完成索引。",
                 projectId));
+    }
+
+    /**
+     * 从ToolContext中提取项目标识
+     * 
+     * <p>优先级顺序（按照用户需求）：
+     * <ol>
+     * <li>从用户请求中获取（通过ToolContext的project_id，由DDDToolContextInterceptor注入）</li>
+     * <li>从OverAllState直接读取（如果没有使用拦截器）</li>
+     * <li>从ToolContext的working_directory推断</li>
+     * <li>从配置文件获取（dddProperties）</li>
+     * <li>从系统属性获取</li>
+     * <li>从环境变量获取</li>
+     * <li>使用默认值</li>
+     * </ol>
+     */
+    private String extractProjectId(ToolContext toolContext) {
+        if (toolContext == null || toolContext.getContext() == null) {
+            logger.warn("LLMCodebaseScannerTool#extractProjectId - ToolContext 为空");
+            return extractProjectIdFromConfig();
+        }
+
+        // 1. 优先从ToolContext中直接获取（由 DDDToolContextInterceptor 注入）
+        Object projectIdObj = toolContext.getContext().get("project_id");
+        if (projectIdObj != null && !projectIdObj.toString().isBlank()) {
+            String projectId = projectIdObj.toString();
+            logger.info("LLMCodebaseScannerTool#extractProjectId 从用户请求(ToolContext)获取project_id: {}", projectId);
+            return projectId;
+        }
+
+        // 2. 如果没有拦截器注入，尝试从 OverAllState 直接读取
+        Object stateObj = toolContext.getContext().get(ToolContextConstants.AGENT_STATE_CONTEXT_KEY);
+        if (stateObj instanceof OverAllState) {
+            OverAllState state = (OverAllState) stateObj;
+            Optional<String> projectIdOpt = state.value("project_id", String.class);
+            if (projectIdOpt.isPresent()) {
+                String projectId = projectIdOpt.get();
+                logger.info("LLMCodebaseScannerTool#extractProjectId 从OverAllState获取project_id: {}", projectId);
+                return projectId;
+            }
+            
+            // 3. 尝试从 OverAllState 的工作目录推断
+            Optional<String> workingDirOpt = state.value("working_directory", String.class);
+            if (workingDirOpt.isPresent()) {
+                String workingDir = workingDirOpt.get();
+                int lastSlash = workingDir.lastIndexOf('/');
+                if (lastSlash > 0) {
+                    String projectId = workingDir.substring(lastSlash + 1);
+                    logger.info("LLMCodebaseScannerTool#extractProjectId 从工作目录推断project_id: {}", projectId);
+                    return projectId;
+                }
+            }
+        }
+
+        // 4. 尝试从 ToolContext 的工作目录推断（如果通过拦截器注入）
+        Object workingDirObj = toolContext.getContext().get("working_directory");
+        if (workingDirObj != null) {
+            String workingDir = workingDirObj.toString();
+            int lastSlash = workingDir.lastIndexOf('/');
+            if (lastSlash > 0) {
+                String projectId = workingDir.substring(lastSlash + 1);
+                logger.info("LLMCodebaseScannerTool#extractProjectId 从工作目录推断project_id: {}", projectId);
+                return projectId;
+            }
+        }
+
+        // 5-7. 从配置、系统属性、环境变量获取
+        return extractProjectIdFromConfig();
+    }
+
+    /**
+     * 从配置文件、系统属性、环境变量中提取项目标识
+     */
+    private String extractProjectIdFromConfig() {
+
+        // 1. 从配置文件获取
+        if (dddProperties != null) {
+            DDDExtensionProperties.LLMScannerConfig scannerConfig = dddProperties.getLlmScanner();
+            if (scannerConfig != null) {
+                String configProjectId = scannerConfig.getIndexProjectId();
+                if (configProjectId != null && !configProjectId.isBlank()) {
+                    logger.info("LLMCodebaseScannerTool#extractProjectIdFromConfig 从配置文件获取project_id: {}", configProjectId);
+                    return configProjectId;
+                }
+            }
+        }
+
+        // 2. 尝试从系统属性获取
+        String systemProjectId = System.getProperty("ddd.project.id");
+        if (systemProjectId != null && !systemProjectId.isBlank()) {
+            logger.info("LLMCodebaseScannerTool#extractProjectIdFromConfig 从系统属性获取project_id: {}", systemProjectId);
+            return systemProjectId;
+        }
+
+        // 3. 尝试从环境变量获取
+        String envProjectId = System.getenv("DDD_PROJECT_ID");
+        if (envProjectId != null && !envProjectId.isBlank()) {
+            logger.info("LLMCodebaseScannerTool#extractProjectIdFromConfig 从环境变量获取project_id: {}", envProjectId);
+            return envProjectId;
+        }
+
+        // 4. 使用默认值
+        logger.warn("LLMCodebaseScannerTool#extractProjectIdFromConfig 未能从任何来源获取project_id，使用默认值 'default'");
+        return "default";
     }
 
     /**

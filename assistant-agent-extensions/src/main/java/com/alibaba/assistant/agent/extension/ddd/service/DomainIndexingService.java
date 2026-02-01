@@ -34,9 +34,7 @@ import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
+import java.nio.file.*;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
@@ -44,6 +42,9 @@ import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
+
+import static java.nio.file.StandardWatchEventKinds.*;
 
 /**
  * 领域索引服务 - 应用启动时自动扫描并索引项目代码。
@@ -123,6 +124,41 @@ public class DomainIndexingService implements ApplicationRunner {
      */
     private final ExecutorService analysisExecutor;
 
+    /**
+     * 文件监听执行器
+     */
+    private ExecutorService watchExecutor;
+
+    /**
+     * 文件监听服务
+     */
+    private WatchService watchService;
+
+    /**
+     * 当前监听的项目路径
+     */
+    private volatile Path watchedProjectPath;
+
+    /**
+     * 当前监听的项目ID
+     */
+    private volatile String watchedProjectId;
+
+    /**
+     * 监听状态标志
+     */
+    private volatile boolean watcherRunning = false;
+
+    /**
+     * 文件变更队列（去重）
+     */
+    private final Set<Path> changedFiles = ConcurrentHashMap.newKeySet();
+
+    /**
+     * 变更处理调度器
+     */
+    private ScheduledExecutorService changeProcessorScheduler;
+
     public DomainIndexingService(ProjectDomainScanner scanner,
                                   ChatModel chatModel,
                                   QdrantDomainKnowledgeStore knowledgeStore,
@@ -135,6 +171,20 @@ public class DomainIndexingService implements ApplicationRunner {
         // 单线程执行器，确保LLM请求串行处理
         this.analysisExecutor = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "domain-indexing-analyzer");
+            t.setDaemon(true);
+            return t;
+        });
+        
+        // 文件监听执行器
+        this.watchExecutor = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "domain-file-watcher");
+            t.setDaemon(true);
+            return t;
+        });
+        
+        // 变更处理调度器 - 每隔一段时间批量处理变更
+        this.changeProcessorScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "domain-change-processor");
             t.setDaemon(true);
             return t;
         });
@@ -178,6 +228,11 @@ public class DomainIndexingService implements ApplicationRunner {
         CompletableFuture.runAsync(() -> {
             try {
                 indexProject(path, finalProjectId, config);
+                
+                // 索引完成后启动文件监听
+                if (config.isAutoWatch()) {
+                    startWatching(path, finalProjectId, config);
+                }
             } catch (Exception e) {
                 logger.error("DomainIndexingService#run 启动时索引失败", e);
             }
@@ -575,10 +630,387 @@ public class DomainIndexingService implements ApplicationRunner {
         return str.substring(0, 1).toUpperCase() + str.substring(1);
     }
 
+    // ============ 文件监听相关方法 ============
+
+    /**
+     * 启动文件监听
+     */
+    public void startWatching(Path projectPath, String projectId, DDDExtensionProperties.LLMScannerConfig config) {
+        if (watcherRunning) {
+            logger.warn("DomainIndexingService#startWatching 文件监听已在运行中");
+            return;
+        }
+
+        try {
+            this.watchService = FileSystems.getDefault().newWatchService();
+            this.watchedProjectPath = projectPath;
+            this.watchedProjectId = projectId;
+            this.watcherRunning = true;
+
+            // 注册所有需要监听的目录
+            registerDirectories(projectPath);
+
+            // 启动监听线程
+            watchExecutor.submit(() -> watchForChanges(config));
+
+            // 启动定期处理变更的任务（根据配置的时间间隔批量处理变更）
+            int intervalSeconds = config.getWatchIntervalSeconds();
+            changeProcessorScheduler.scheduleWithFixedDelay(
+                    () -> processChangedFiles(config),
+                    intervalSeconds, intervalSeconds, TimeUnit.SECONDS
+            );
+
+            logger.info("DomainIndexingService#startWatching 文件监听已启动，监听路径: {}", projectPath);
+        } catch (Exception e) {
+            logger.error("DomainIndexingService#startWatching 启动文件监听失败", e);
+            watcherRunning = false;
+        }
+    }
+
+    /**
+     * 停止文件监听
+     */
+    public void stopWatching() {
+        watcherRunning = false;
+        if (watchService != null) {
+            try {
+                watchService.close();
+                logger.info("DomainIndexingService#stopWatching 文件监听已停止");
+            } catch (Exception e) {
+                logger.error("DomainIndexingService#stopWatching 停止文件监听失败", e);
+            }
+        }
+    }
+
+    /**
+     * 递归注册目录监听
+     */
+    private void registerDirectories(Path start) throws Exception {
+        try (Stream<Path> paths = Files.walk(start)) {
+            paths.filter(Files::isDirectory)
+                    .filter(this::shouldWatchDirectory)
+                    .forEach(dir -> {
+                        try {
+                            dir.register(watchService, ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE);
+                            logger.debug("DomainIndexingService#registerDirectories 注册目录: {}", dir);
+                        } catch (Exception e) {
+                            logger.warn("DomainIndexingService#registerDirectories 注册目录失败: {}", dir, e);
+                        }
+                    });
+        }
+    }
+
+    /**
+     * 判断是否应该监听该目录
+     */
+    private boolean shouldWatchDirectory(Path dir) {
+        String dirName = dir.getFileName().toString();
+        
+        // 排除常见的不需要监听的目录
+        if (dirName.equals("target") || 
+            dirName.equals("build") ||
+            dirName.equals(".git") ||
+            dirName.equals(".idea") ||
+            dirName.equals("node_modules") ||
+            dirName.startsWith(".")) {
+            return false;
+        }
+        
+        return true;
+    }
+
+    /**
+     * 监听文件变更
+     */
+    private void watchForChanges(DDDExtensionProperties.LLMScannerConfig config) {
+        logger.info("DomainIndexingService#watchForChanges 文件监听线程已启动");
+        
+        while (watcherRunning) {
+            try {
+                WatchKey key = watchService.poll(1, TimeUnit.SECONDS);
+                if (key == null) {
+                    continue;
+                }
+
+                for (WatchEvent<?> event : key.pollEvents()) {
+                    WatchEvent.Kind<?> kind = event.kind();
+
+                    if (kind == OVERFLOW) {
+                        logger.warn("DomainIndexingService#watchForChanges 文件系统事件溢出");
+                        continue;
+                    }
+
+                    @SuppressWarnings("unchecked")
+                    WatchEvent<Path> ev = (WatchEvent<Path>) event;
+                    Path filename = ev.context();
+                    Path dir = (Path) key.watchable();
+                    Path fullPath = dir.resolve(filename);
+
+                    // 只处理 Java 文件
+                    if (isJavaFile(fullPath)) {
+                        if (kind == ENTRY_DELETE) {
+                            logger.info("DomainIndexingService#watchForChanges 文件删除: {}", fullPath);
+                            handleFileDeleted(fullPath);
+                        } else {
+                            logger.info("DomainIndexingService#watchForChanges 文件变更: {} ({})", fullPath, kind.name());
+                            changedFiles.add(fullPath);
+                        }
+                    }
+                }
+
+                boolean valid = key.reset();
+                if (!valid) {
+                    logger.warn("DomainIndexingService#watchForChanges WatchKey 失效");
+                    break;
+                }
+
+            } catch (InterruptedException e) {
+                logger.info("DomainIndexingService#watchForChanges 文件监听线程被中断");
+                Thread.currentThread().interrupt();
+                break;
+            } catch (Exception e) {
+                logger.error("DomainIndexingService#watchForChanges 处理文件变更事件失败", e);
+            }
+        }
+
+        logger.info("DomainIndexingService#watchForChanges 文件监听线程已退出");
+    }
+
+    /**
+     * 判断是否为 Java 文件
+     */
+    private boolean isJavaFile(Path path) {
+        return path.toString().endsWith(".java");
+    }
+
+    /**
+     * 处理文件删除事件
+     */
+    private void handleFileDeleted(Path filePath) {
+        try {
+            // 从知识库中删除该文件的记录
+            String relativePath = watchedProjectPath.relativize(filePath).toString();
+            knowledgeStore.deleteByFilePath(watchedProjectId, relativePath);
+            logger.info("DomainIndexingService#handleFileDeleted 已删除文件的索引: {}", relativePath);
+        } catch (Exception e) {
+            logger.error("DomainIndexingService#handleFileDeleted 删除文件索引失败: {}", filePath, e);
+        }
+    }
+
+    /**
+     * 批量处理变更的文件
+     */
+    private void processChangedFiles(DDDExtensionProperties.LLMScannerConfig config) {
+        if (changedFiles.isEmpty()) {
+            return;
+        }
+
+        // 获取所有变更文件并清空队列
+        Set<Path> filesToProcess = new HashSet<>(changedFiles);
+        changedFiles.clear();
+
+        logger.info("DomainIndexingService#processChangedFiles 开始处理 {} 个变更文件", filesToProcess.size());
+
+        try {
+            List<ScannedDomainComponent> componentsToAnalyze = new ArrayList<>();
+
+            for (Path filePath : filesToProcess) {
+                try {
+                    if (!Files.exists(filePath)) {
+                        logger.warn("DomainIndexingService#processChangedFiles 文件不存在，跳过: {}", filePath);
+                        continue;
+                    }
+
+                    // 读取文件内容
+                    String sourceCode = Files.readString(filePath);
+                    String currentHash = calculateSourceHash(sourceCode);
+
+                    // 尝试从单个文件创建组件（简化的解析）
+                    ScannedDomainComponent component = scanSingleFile(filePath, sourceCode);
+                    
+                    if (component == null) {
+                        logger.debug("DomainIndexingService#processChangedFiles 文件未识别为领域组件: {}", filePath);
+                        continue;
+                    }
+
+                    // 检查是否需要更新（MD5 比对）
+                    if (knowledgeStore.needsUpdate(component.getClassName(), watchedProjectId, currentHash)) {
+                        component.setSourceCodeHash(currentHash);
+                        componentsToAnalyze.add(component);
+                        logger.info("DomainIndexingService#processChangedFiles 文件需要重新分析: {} (MD5变更)", 
+                                component.getClassName());
+                    } else {
+                        logger.debug("DomainIndexingService#processChangedFiles 文件内容未变更，跳过: {}", 
+                                component.getClassName());
+                    }
+
+                } catch (Exception e) {
+                    logger.error("DomainIndexingService#processChangedFiles 处理文件失败: {}", filePath, e);
+                }
+            }
+
+            if (componentsToAnalyze.isEmpty()) {
+                logger.info("DomainIndexingService#processChangedFiles 没有需要重新分析的文件");
+                return;
+            }
+
+            // 分析并存储
+            IndexingResult result = new IndexingResult(watchedProjectId, watchedProjectPath.toString());
+            List<DomainComponentSemantics> semanticsList = analyzeComponents(
+                    componentsToAnalyze, watchedProjectId, config, result);
+
+            if (!semanticsList.isEmpty()) {
+                knowledgeStore.storeAll(semanticsList);
+                logger.info("DomainIndexingService#processChangedFiles 成功更新 {} 个组件的索引", semanticsList.size());
+            }
+
+        } catch (Exception e) {
+            logger.error("DomainIndexingService#processChangedFiles 批量处理变更文件失败", e);
+        }
+    }
+
+    /**
+     * 扫描单个Java文件，创建组件信息（简化版）
+     */
+    private ScannedDomainComponent scanSingleFile(Path filePath, String sourceCode) {
+        try {
+            // 提取类名和包名
+            String packageName = extractPackageName(sourceCode);
+            String className = extractClassName(sourceCode);
+            
+            if (className == null) {
+                return null;
+            }
+
+            String fullyQualifiedName = packageName != null && !packageName.isEmpty() 
+                    ? packageName + "." + className 
+                    : className;
+
+            // 创建基本的组件信息
+            ScannedDomainComponent component = new ScannedDomainComponent();
+            component.setClassName(className);
+            component.setPackageName(packageName);
+            component.setFullyQualifiedName(fullyQualifiedName);
+            component.setFilePath(filePath);
+            component.setSourceCode(sourceCode);
+            
+            // 尝试从文件名推断组件类型（简化逻辑）
+            component.setType(inferComponentTypeFromName(className));
+
+            return component;
+
+        } catch (Exception e) {
+            logger.warn("DomainIndexingService#scanSingleFile 解析文件失败: {}", filePath, e);
+            return null;
+        }
+    }
+
+    /**
+     * 从源代码中提取包名
+     */
+    private String extractPackageName(String sourceCode) {
+        String[] lines = sourceCode.split("\n");
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("package ")) {
+                return trimmed.substring(8, trimmed.indexOf(';')).trim();
+            }
+        }
+        return "";
+    }
+
+    /**
+     * 从源代码中提取类名
+     */
+    private String extractClassName(String sourceCode) {
+        String[] lines = sourceCode.split("\n");
+        for (String line : lines) {
+            String trimmed = line.trim();
+            // 查找 public class/interface/enum 声明
+            if ((trimmed.contains("class ") || trimmed.contains("interface ") || trimmed.contains("enum ")) &&
+                (trimmed.startsWith("public ") || trimmed.startsWith("class ") || 
+                 trimmed.startsWith("interface ") || trimmed.startsWith("enum "))) {
+                
+                // 提取类名
+                String[] parts = trimmed.split("\\s+");
+                for (int i = 0; i < parts.length - 1; i++) {
+                    if (parts[i].equals("class") || parts[i].equals("interface") || parts[i].equals("enum")) {
+                        String className = parts[i + 1];
+                        // 移除泛型参数和实现/继承部分
+                        if (className.contains("<")) {
+                            className = className.substring(0, className.indexOf("<"));
+                        }
+                        if (className.contains("{")) {
+                            className = className.substring(0, className.indexOf("{"));
+                        }
+                        return className.trim();
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 从类名推断组件类型
+     */
+    private com.alibaba.assistant.agent.extension.ddd.scanner.model.DomainComponentType inferComponentTypeFromName(String className) {
+        if (className == null) {
+            return com.alibaba.assistant.agent.extension.ddd.scanner.model.DomainComponentType.UNKNOWN;
+        }
+        
+        String lowerName = className.toLowerCase();
+        if (lowerName.endsWith("aggregate") || lowerName.endsWith("aggregateroot")) {
+            return com.alibaba.assistant.agent.extension.ddd.scanner.model.DomainComponentType.AGGREGATE_ROOT;
+        } else if (lowerName.endsWith("entity")) {
+            return com.alibaba.assistant.agent.extension.ddd.scanner.model.DomainComponentType.ENTITY;
+        } else if (lowerName.endsWith("vo") || lowerName.contains("value")) {
+            return com.alibaba.assistant.agent.extension.ddd.scanner.model.DomainComponentType.VALUE_OBJECT;
+        } else if (lowerName.endsWith("service") || lowerName.contains("domainservice")) {
+            return com.alibaba.assistant.agent.extension.ddd.scanner.model.DomainComponentType.DOMAIN_SERVICE;
+        } else if (lowerName.endsWith("event") || lowerName.contains("domainevent")) {
+            return com.alibaba.assistant.agent.extension.ddd.scanner.model.DomainComponentType.DOMAIN_EVENT;
+        } else if (lowerName.endsWith("repository")) {
+            return com.alibaba.assistant.agent.extension.ddd.scanner.model.DomainComponentType.REPOSITORY;
+        }
+        
+        return com.alibaba.assistant.agent.extension.ddd.scanner.model.DomainComponentType.UNKNOWN;
+    }
+
     /**
      * 关闭服务
      */
     public void shutdown() {
+        // 停止文件监听
+        stopWatching();
+        
+        // 关闭变更处理调度器
+        if (changeProcessorScheduler != null) {
+            changeProcessorScheduler.shutdown();
+            try {
+                if (!changeProcessorScheduler.awaitTermination(10, TimeUnit.SECONDS)) {
+                    changeProcessorScheduler.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                changeProcessorScheduler.shutdownNow();
+                Thread.currentThread().interrupt();
+            }
+        }
+        
+        // 关闭文件监听执行器
+        if (watchExecutor != null) {
+            watchExecutor.shutdown();
+            try {
+                if (!watchExecutor.awaitTermination(10, TimeUnit.SECONDS)) {
+                    watchExecutor.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                watchExecutor.shutdownNow();
+                Thread.currentThread().interrupt();
+            }
+        }
+        
+        // 关闭分析执行器
         analysisExecutor.shutdown();
         try {
             if (!analysisExecutor.awaitTermination(60, TimeUnit.SECONDS)) {
@@ -588,6 +1020,7 @@ public class DomainIndexingService implements ApplicationRunner {
             analysisExecutor.shutdownNow();
             Thread.currentThread().interrupt();
         }
+        
         logger.info("DomainIndexingService#shutdown 服务已关闭");
     }
 

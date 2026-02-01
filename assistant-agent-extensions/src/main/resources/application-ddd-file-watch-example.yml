@@ -1,0 +1,91 @@
+spring:
+  ai:
+    alibaba:
+      codeact:
+        extension:
+          ddd:
+            # 启用DDD扩展
+            enabled: true
+            
+            # LLM代码扫描器配置
+            llm-scanner:
+              # 启用LLM代码扫描器
+              enabled: true
+              
+              # 启动时自动索引项目代码
+              auto-index-on-startup: true
+              
+              # 要索引的项目路径（请修改为实际项目路径）
+              index-project-path: /path/to/your/project
+              
+              # 项目ID（可选，不配置则自动生成）
+              index-project-id: my-project
+              
+              # 启用增量索引（只分析变更的文件，基于MD5校验）
+              incremental-index: true
+              
+              # 启用文件监听（自动监听项目目录变更并重新分析）
+              auto-watch: true
+              
+              # 文件变更检测间隔（秒）- 批量处理变更文件的时间间隔
+              # 设置为30表示每30秒批量处理一次所有变更的文件
+              watch-interval-seconds: 30
+              
+              # 需要包含的包路径模式（逗号分隔）
+              include-packages: com.example.domain,com.example.core
+              
+              # 需要排除的包路径模式（逗号分隔）
+              exclude-packages: com.example.test,com.example.mock
+              
+              # 单个类代码最大长度（超过会截断）
+              max-code-length: 8000
+              
+              # LLM调用超时时间（秒）
+              llm-timeout-seconds: 120
+              
+            # 向量存储配置
+            vector-store:
+              enabled: true
+              
+              # Qdrant服务地址
+              qdrant-host: localhost
+              
+              # Qdrant GRPC端口
+              qdrant-port: 6334
+              
+              # Qdrant集合名称
+              qdrant-collection-name: ddd_domain_analysis
+              
+              # 向量维度（根据embedding模型设置，text-embedding-v3为1536）
+              vector-dimension: 1536
+              
+              # 相似度阈值
+              similarity-threshold: 0.7
+
+---
+# 功能说明：
+#
+# 1. 启动时增量索引：
+#    - 项目启动时自动扫描指定目录的Java代码
+#    - 为每个文件计算MD5哈希值
+#    - 只分析MD5值发生变化的文件（增量索引）
+#    - 大幅提升启动速度，避免全量重新分析
+#
+# 2. 文件监听与自动重新分析：
+#    - 使用Java NIO WatchService监听项目目录的文件变更
+#    - 检测文件的创建、修改、删除事件
+#    - 每隔指定时间间隔（watch-interval-seconds）批量处理变更
+#    - 自动对变更的文件重新进行LLM分析
+#    - 删除的文件会从向量数据库中移除
+#
+# 3. MD5校验机制：
+#    - 每个文件的内容会计算MD5哈希值
+#    - 哈希值存储在Qdrant向量数据库的metadata中
+#    - 只有当文件的MD5值与数据库中的不同时才会重新分析
+#    - 避免对未变更的文件进行重复的LLM分析
+#
+# 使用场景：
+#    - 大型代码库的增量分析
+#    - 开发过程中实时更新领域知识库
+#    - CI/CD环境中的自动化分析
+#    - 多人协作项目的知识共享

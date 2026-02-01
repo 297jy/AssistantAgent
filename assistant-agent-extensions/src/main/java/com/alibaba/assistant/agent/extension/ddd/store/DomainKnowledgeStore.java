@@ -143,6 +143,14 @@ public interface DomainKnowledgeStore {
     void deleteByProject(String projectId);
 
     /**
+     * 根据文件路径删除组件语义。
+     *
+     * @param projectId 项目ID
+     * @param filePath 文件路径（相对路径）
+     */
+    void deleteByFilePath(String projectId, String filePath);
+
+    /**
      * 检查组件是否需要更新（基于源码哈希）。
      *
      * @param className 类名

@@ -603,8 +603,9 @@ public class GraalCodeExecutor {
 
 		logger.info("GraalCodeExecutor#injectCodeactTools - reason=开始注入CodeactTool到Python环境");
 
-		// Create tool context for all tools
-		ToolContext toolContext = new ToolContext(Map.of());
+		// Create tool context with project context information
+		Map<String, Object> contextMap = buildToolContextMap();
+		ToolContext toolContext = new ToolContext(contextMap);
 
 		// Create and inject ToolRegistryBridge using factory
 		ToolRegistryBridge bridge = toolRegistryBridgeFactory.create(registry, toolContext);
@@ -816,6 +817,68 @@ public class GraalCodeExecutor {
 
 	public RuntimeEnvironmentManager getEnvironmentManager() {
 		return environmentManager;
+	}
+
+	/**
+	 * 构建 ToolContext 的上下文 Map，包含项目相关信息。
+	 *
+	 * <p>信息获取优先级：
+	 * <ol>
+	 * <li>从 OverAllState 中获取（用户请求中的信息）</li>
+	 * <li>从系统属性获取</li>
+	 * <li>从环境变量获取</li>
+	 * </ol>
+	 *
+	 * @return 包含项目上下文信息的 Map
+	 */
+	private Map<String, Object> buildToolContextMap() {
+		Map<String, Object> contextMap = new HashMap<>();
+
+		// 1. 尝试从 OverAllState 获取 project_id（用户请求）
+		if (stateBridge != null && stateBridge.has("project_id")) {
+			Object projectId = stateBridge.get("project_id");
+			if (projectId != null) {
+				contextMap.put("project_id", projectId);
+				logger.debug("GraalCodeExecutor#buildToolContextMap - 从OverAllState获取project_id: {}", projectId);
+			}
+		}
+
+		// 2. 如果没有从 state 获取到，尝试系统属性
+		if (!contextMap.containsKey("project_id")) {
+			String systemProjectId = System.getProperty("ddd.project.id");
+			if (systemProjectId != null && !systemProjectId.isBlank()) {
+				contextMap.put("project_id", systemProjectId);
+				logger.debug("GraalCodeExecutor#buildToolContextMap - 从系统属性获取project_id: {}", systemProjectId);
+			}
+		}
+
+		// 3. 如果还是没有，尝试环境变量
+		if (!contextMap.containsKey("project_id")) {
+			String envProjectId = System.getenv("DDD_PROJECT_ID");
+			if (envProjectId != null && !envProjectId.isBlank()) {
+				contextMap.put("project_id", envProjectId);
+				logger.debug("GraalCodeExecutor#buildToolContextMap - 从环境变量获取project_id: {}", envProjectId);
+			}
+		}
+
+		// 4. 尝试获取工作目录（可以从多个来源）
+		if (stateBridge != null && stateBridge.has("working_directory")) {
+			Object workingDir = stateBridge.get("working_directory");
+			if (workingDir != null) {
+				contextMap.put("working_directory", workingDir);
+				logger.debug("GraalCodeExecutor#buildToolContextMap - 从OverAllState获取working_directory: {}", workingDir);
+			}
+		} else {
+			// 尝试从系统属性获取工作目录
+			String workingDir = System.getProperty("user.dir");
+			if (workingDir != null && !workingDir.isBlank()) {
+				contextMap.put("working_directory", workingDir);
+				logger.debug("GraalCodeExecutor#buildToolContextMap - 从系统属性获取working_directory: {}", workingDir);
+			}
+		}
+
+		logger.info("GraalCodeExecutor#buildToolContextMap - 构建ToolContext完成，包含keys: {}", contextMap.keySet());
+		return contextMap;
 	}
 
 }
