@@ -1,0 +1,115 @@
+# ============================================================================
+# DDD Extension Module - Example Configuration
+# ============================================================================
+# This configuration enables the DDD (Domain-Driven Design) code assistant.
+# Copy this file and modify according to your needs.
+# ============================================================================
+
+spring:
+  application:
+    name: assistant-agent-ddd
+
+# ============================================================================
+# DDD Extension Configuration
+# ============================================================================
+spring.ai.alibaba.codeact.extension.ddd:
+  # Enable DDD extension module
+  enabled: true
+  
+  # Enable phase isolation (user must confirm before proceeding to next phase)
+  phase-isolation-enabled: true
+  
+  # Enable design transparency (require justification for all design decisions)
+  design-transparency-enabled: true
+  
+  # Phase One Configuration (Domain Modeling)
+  phase-one:
+    # Auto-infer sub-domain types (CORE/SUPPORTING/GENERIC)
+    auto-infer-sub-domain-type: true
+    # Require justification for aggregate boundaries
+    require-aggregate-justification: true
+  
+  # Phase Two Configuration (Business Flow Analysis)
+  phase-two:
+    # Enable state machine validation
+    state-machine-validation-enabled: true
+    # Require design rationale for each flow
+    require-design-rationale: true
+  
+  # Phase Three Configuration (Code Generation)
+  phase-three:
+    # Require existing code to be provided
+    require-existing-code: true
+    # Generate repository interfaces
+    generate-repository: true
+    # Generate domain events
+    generate-domain-events: true
+    # Use Lombok annotations
+    use-lombok: true
+    # Use JPA annotations
+    use-jpa: true
+  
+  # Logging configuration
+  logging:
+    enabled: true
+  
+  # ============================================================================
+  # Project Scanning Configuration (New in v2.0)
+  # ============================================================================
+  project-scanning:
+    # Enable project scanning feature
+    enabled: true
+    # Auto-scan on startup
+    auto-scan-on-startup: false
+    # Watch for code changes
+    watch-for-changes: false
+    # Detection strategies
+    scan-annotations: true
+    scan-naming-convention: true
+    scan-package-structure: true
+    scan-inheritance: true
+  
+  # ============================================================================
+  # Semantic Analysis Configuration (New in v2.0)
+  # ============================================================================
+  semantic-analysis:
+    # Enable LLM-based semantic analysis
+    enabled: true
+    # Batch size for analyzing multiple components
+    batch-size: 10
+    # Number of concurrent LLM requests
+    concurrent-requests: 3
+    # Cache analysis results to avoid re-analyzing unchanged code
+    cache-results: true
+  
+  # ============================================================================
+  # Vector Store Configuration (New in v2.0)
+  # ============================================================================
+  vector-store:
+    # Enable vector storage for domain knowledge
+    enabled: true
+    # Storage type: memory, vectorstore (for VectorStore bean)
+    # For production, consider using: analyticdb, milvus, pinecone
+    type: memory
+    # Collection name for storing domain components
+    collection-name: ddd_domain_components
+    # Embedding model for vectorization
+    embedding-model: text-embedding-v3
+    # Minimum similarity threshold for search results
+    similarity-threshold: 0.7
+
+# ============================================================================
+# DashScope Configuration (Required)
+# ============================================================================
+spring.ai.dashscope:
+  api-key: ${DASHSCOPE_API_KEY}
+  chat:
+    options:
+      model: qwen-max
+
+# ============================================================================
+# Logging Configuration
+# ============================================================================
+logging:
+  level:
+    com.alibaba.assistant.agent.extension.ddd: DEBUG
